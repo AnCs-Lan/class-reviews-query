@@ -2,9 +2,9 @@ use clap::Parser;
 use sqlx::{FromRow, QueryBuilder, Sqlite};
 use std::str::FromStr;
 
-#[derive(Parser)]
-struct Args {
-    model: Option<char>,
+#[derive(Parser, Clone)]
+struct Cli {
+    model: Option<String>,
     name: Option<String>,
     #[arg(short, long, default_value = "5")]
     length: usize,
@@ -41,9 +41,8 @@ struct Teacher {
 }
 
 async fn get_teacher_review(
-    name: String,
+    args: Cli,
     pool: &sqlx::SqlitePool,
-    ord: &str,
 ) -> Result<Option<TeacherComments>, Box<dyn std::error::Error>> {
     let mut builder = QueryBuilder::<Sqlite>::new(
         r#"
@@ -59,9 +58,9 @@ async fn get_teacher_review(
         INNER JOIN teachers t ON r.teacher_id = t.id
         WHERE t.name = "#,
     );
-    builder.push_bind(&name);
+    builder.push_bind(&args.name);
     builder.push(" ORDER BY ");
-    match ord {
+    match args.order.as_str() {
         "u" => builder.push("rate_total ASC"),
         _ => builder.push("rate_total DESC"),
     };
@@ -102,9 +101,8 @@ async fn get_teacher_review(
 }
 
 async fn get_course_table(
-    course: String,
+    args: Cli,
     pool: &sqlx::SqlitePool,
-    ord: &str,
 ) -> Result<Option<Vec<Teacher>>, Box<dyn std::error::Error>> {
     let mut builder = QueryBuilder::<Sqlite>::new(
         r#"
@@ -122,10 +120,10 @@ async fn get_course_table(
                 INNER JOIN courses c ON c.id = r_inner.course_id
                 WHERE c.name = "#,
     );
-    builder.push_bind(&course);
+    builder.push_bind(&args.name);
     builder.push(" ) GROUP BY t.id, t.name");
     builder.push(" ORDER BY ");
-    match ord {
+    match args.order.as_str() {
         "u" => builder.push("avg_total ASC"),
         _ => builder.push("avg_total DESC"),
     };
@@ -138,93 +136,109 @@ async fn get_course_table(
     Ok(Some(flat_row))
 }
 
-#[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let args = Args::parse();
-    dotenvy::dotenv().ok();
-    let database_url = std::env::var("DATABASE_URL").expect("未找到DATABASE_URL,请检查目录");
-    let connect_option =
-        sqlx::sqlite::SqliteConnectOptions::from_str(&database_url)?.create_if_missing(true);
-    let pool = sqlx::SqlitePool::connect_with(connect_option).await?;
+async fn query_teacher_mode(args: Cli, pool: sqlx::SqlitePool) {
+    let ord = match args.order.as_str() {
+        "u" => "评分升序",
+        _ => "评分降序",
+    };
+    match get_teacher_review(args.clone(), &pool).await {
+        Ok(Some(comments)) => {
+            println!(
+                "教师 {} 的均分为 {:.2} ,其中专业性 {:.2} 分，表达 {:.2} 分, 友好度 {:.2} 分",
+                args.name.unwrap(),
+                comments.avg_total,
+                comments.avg_pro,
+                comments.avg_exp,
+                comments.avg_frd
+            );
+            println!("接下来为{}的最多前{}条详细评价:\n", ord, args.length);
+            let mut count = 0;
+            for item in comments.reviews.iter().take(args.length) {
+                count += 1;
+                println!(
+                    "{}: 专业性: {}  表达: {}  友好度: {}",
+                    count,
+                    item.rate_professionalism.unwrap_or(0),
+                    item.rate_expressive.unwrap_or(0),
+                    item.rate_friendliness.unwrap_or(0)
+                );
+                println!("评论 : {}", item.comment);
+                println!(
+                    "赞 : {}    踩 : {}\n",
+                    item.up_vote.unwrap_or(0),
+                    item.down_vote.unwrap_or(0)
+                );
+            }
+        }
+        Ok(None) => {
+            println!("不存在该教师的数据，请检查姓名是否正确，或该老师未曾获得评价");
+        }
+        Err(e) => {
+            println!("数据库出错：{}", e);
+        }
+    }
+}
 
+async fn query_course_mode(args: Cli, pool: sqlx::SqlitePool) {
     let ord = match args.order.as_str() {
         "u" => "评分升序",
         _ => "评分降序",
     };
 
-    match args.model {
-        Some('t') => {
-            match get_teacher_review(args.name.clone().unwrap(), &pool, args.order.as_str()).await {
-                Ok(Some(comments)) => {
-                    println!(
-                        "教师 {} 的均分为 {:.2} ,其中专业性 {:.2} 分，表达 {:.2} 分, 友好度 {:.2} 分",
-                        args.name.unwrap(),
-                        comments.avg_total,
-                        comments.avg_pro,
-                        comments.avg_exp,
-                        comments.avg_frd
-                    );
-                    println!("接下来为{}的最多前{}条详细评价:\n", ord, args.length);
-                    let mut count = 0;
-                    for item in comments.reviews.iter().take(args.length) {
-                        count += 1;
-                        println!(
-                            "{}: 专业性: {}  表达: {}  友好度: {}",
-                            count,
-                            item.rate_professionalism.unwrap_or(0),
-                            item.rate_expressive.unwrap_or(0),
-                            item.rate_friendliness.unwrap_or(0)
-                        );
-                        println!("评论 : {}", item.comment);
-                        println!(
-                            "赞 : {}    踩 : {}\n",
-                            item.up_vote.unwrap_or(0),
-                            item.down_vote.unwrap_or(0)
-                        );
-                    }
-                }
-                Ok(None) => {
-                    println!("不存在该教师的数据，请检查姓名是否正确，或该老师未曾获得评价");
-                }
-                Err(e) => {
-                    println!("数据库出错：{}", e);
-                }
+    match get_course_table(args.clone(), &pool).await {
+        Ok(Some(teachers)) => {
+            println!(
+                "课程{}的相关教师{}排列的最多{}名查询结果如下:\n",
+                args.name.clone().unwrap(),
+                ord,
+                args.length
+            );
+            let mut count = 0;
+            for item in teachers.iter().take(args.length) {
+                count += 1;
+                println!(
+                    "{}: 姓名: {}       均分为 {} ,其中专业性 {} 分，表达 {} 分, 友好度 {} 分\n",
+                    count,
+                    item.name,
+                    item.avg_total.unwrap_or(0.0),
+                    item.avg_pro.unwrap_or(0.0),
+                    item.avg_exp.unwrap_or(0.0),
+                    item.avg_frd.unwrap_or(0.0)
+                );
             }
         }
-        Some('c') => {
-            match get_course_table(args.name.clone().unwrap(), &pool, args.order.as_str()).await {
-                Ok(Some(teachers)) => {
-                    println!(
-                        "课程{}的相关教师{}排列的最多{}名查询结果如下:\n",
-                        args.name.clone().unwrap(),
-                        ord,
-                        args.length
-                    );
-                    let mut count = 0;
-                    for item in teachers.iter().take(args.length) {
-                        count += 1;
-                        println!(
-                            "{}: 姓名: {}       均分为 {} ,其中专业性 {} 分，表达 {} 分, 友好度 {} 分\n",
-                            count,
-                            item.name,
-                            item.avg_total.unwrap_or(0.0),
-                            item.avg_pro.unwrap_or(0.0),
-                            item.avg_exp.unwrap_or(0.0),
-                            item.avg_frd.unwrap_or(0.0)
-                        );
-                    }
-                }
-                Ok(None) => {
-                    println!(
-                        "未查询到教师，请检查课程名称是否与活水一致（因为目前还没做模糊匹配）"
-                    );
-                }
-                Err(e) => {
-                    println!("数据库出错: {}", e);
-                }
-            }
+        Ok(None) => {
+            println!("未查询到教师，请检查课程名称是否与活水一致（因为目前还没做模糊匹配）");
         }
-        Some(_) => println!("无效参数，请输入t或c"),
+        Err(e) => {
+            println!("数据库出错: {}", e);
+        }
+    }
+}
+
+async fn use_cli(args: Cli, pool: sqlx::SqlitePool) {
+    match args.model.clone().unwrap().as_str() {
+        "t" => query_teacher_mode(args, pool).await,
+        "c" => query_course_mode(args, pool).await,
+        _ => println!("无效参数，请输入t或c"),
+    }
+}
+
+async fn link_sqlite() -> Result<sqlx::SqlitePool, Box<dyn std::error::Error>> {
+    dotenvy::dotenv().ok();
+    let database_url = std::env::var("DATABASE_URL").expect("未找到DATABASE_URL,请检查目录");
+    let connect_option =
+        sqlx::sqlite::SqliteConnectOptions::from_str(&database_url)?.create_if_missing(true);
+    let pool = sqlx::SqlitePool::connect_with(connect_option).await?;
+    Ok(pool)
+}
+
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let args = Cli::parse();
+    let pool = link_sqlite().await?;
+    match args.model.clone() {
+        Some(_) => use_cli(args, pool).await,
         None => println!("没有输入模式参数，这里本来该转TUI模式，但是还没写……"),
     }
     Ok(())
