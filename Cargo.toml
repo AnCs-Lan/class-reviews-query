@@ -1,5 +1,6 @@
 [package]
 name = "class-critic-query"
+linker = "x86_64-w64-mingw-gcc"
 version = "0.1.0"
 edition = "2024"
 
@@ -8,5 +9,7 @@ sqlx = { version = "0.9", features = ["runtime-tokio", "macros", "sqlite"]}
 tokio = { version = "1.5", features = ["full"]}
 clap = { version = "4", features = ["derive"]}
 serde = {version = "1", features = ["derive"]}
+ratatui = "0.30"
+crossterm = "0.29"
 dotenvy = "0.15"
-
+chrono = "0.4"
